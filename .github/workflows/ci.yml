@@ -1,0 +1,91 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet format whitespace Tests~/Unit/PlayEarn.Unit.csproj --verify-no-changes
+      - run: dotnet format whitespace --folder Runtime/Unity --verify-no-changes
+      - run: dotnet build Tests~/Core
+      - run: dotnet test Tests~/Unit --results-directory .temp/unit --logger "trx;LogFileName=unit.trx"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: unit-${{ github.run_id }}
+          path: .temp/
+          if-no-files-found: ignore
+
+  pack:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: python3 .github/scripts/pack.py dist~/com.playearn.sdk.tgz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: package-${{ github.run_id }}
+          path: dist~/com.playearn.sdk.tgz
+
+  unity:
+    needs: unit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        unityVersion: [2021.3.45f2, 2022.3.62f3, 6000.0.85f2, 6000.6.5f1]
+        testMode: [editmode, playmode]
+    steps:
+      - id: license
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+        run: |
+          if [ -z "$UNITY_LICENSE" ]; then
+            echo "::warning::UNITY_LICENSE is not set, so the Unity tests were skipped. CONTRIBUTING.md says how to set it."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.license.outputs.skip != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - if: steps.license.outputs.skip != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: Tests~/UnityProject/Library
+          key: library-${{ matrix.unityVersion }}-${{ hashFiles('Tests~/UnityProject/Packages/manifest.json') }}
+      - if: steps.license.outputs.skip != 'true'
+        uses: game-ci/unity-test-runner@fa6ced25861c16ef56187828c43f76d00df43a23
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          projectPath: Tests~/UnityProject
+          unityVersion: ${{ matrix.unityVersion }}
+          testMode: ${{ matrix.testMode }}
+          artifactsPath: artifacts
+          coverageOptions: generateAdditionalMetrics;assemblyFilters:+PlayEarn.Core,+PlayEarn.Unity
+      - if: always() && steps.license.outputs.skip != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: unity-${{ matrix.unityVersion }}-${{ matrix.testMode }}-${{ github.run_id }}
+          path: |
+            artifacts/
+            CodeCoverage/
+            Tests~/UnityProject/CodeCoverage/
+          if-no-files-found: ignore

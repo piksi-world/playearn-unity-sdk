@@ -1,0 +1,83 @@
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: 10.0.x
+      - id: version
+        run: |
+          version=$(python3 -c 'import json; print(json.load(open("package.json"))["version"])')
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then echo "::error::tag $GITHUB_REF_NAME does not match package.json version $version"; exit 1; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - run: dotnet build Tests~/Core
+      - run: dotnet test Tests~/Unit --results-directory .temp/unit
+      - env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          python3 .github/scripts/pack.py ".temp/release/com.playearn.sdk-$VERSION.tgz"
+          cd .temp/release
+          sha256sum "com.playearn.sdk-$VERSION.tgz" > SHA256SUMS
+      - env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+          version = os.environ["VERSION"]
+          text = open("CHANGELOG.md").read()
+          match = re.search(r"^## \[" + re.escape(version) + r"\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.S | re.M)
+          if not match:
+              sys.exit("CHANGELOG.md has no section for " + version)
+          open(".temp/release/notes.md", "w").write(match.group(1).strip() + "\n")
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: unity-release
+          path: .temp/release/
+          include-hidden-files: true
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: unity-release
+          path: .temp/release
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        working-directory: .temp/release
+        run: |
+          sha256sum -c SHA256SUMS
+          tag="$GITHUB_REF_NAME"
+          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
+            if [ "$draft" = "false" ]; then exit 0; fi
+            gh release upload "$tag" ./*.tgz SHA256SUMS --clobber
+          else
+            release_flags=()
+            if [[ "$tag" == *-* ]]; then release_flags+=(--prerelease); fi
+            gh release create "$tag" ./*.tgz SHA256SUMS --draft --verify-tag --title "$tag" --notes-file notes.md "${release_flags[@]}"
+          fi
+          gh release edit "$tag" --draft=false

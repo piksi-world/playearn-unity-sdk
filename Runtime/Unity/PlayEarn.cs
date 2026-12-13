@@ -1,0 +1,186 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using UnityEngine;
+
+namespace PlayEarnSdk
+{
+    /// <summary>The Play.Earn SDK. Call <see cref="Init"/> once, then <see cref="Track"/> the events you choose.</summary>
+    /// <remarks>
+    /// No call throws into your game and no returned task faults. Failures come back as error codes, in the
+    /// <c>Error</c> property of a result or as the result of <see cref="Flush"/>. Turn on
+    /// <see cref="PlayEarnOptions.Debug"/> to see why a call did nothing.
+    /// </remarks>
+    public static class PlayEarn
+    {
+        const string NotStarted = "not_started", InternalError = "internal_error";
+        static PlayEarnClient client;
+        static bool enabled = true, debug;
+
+        /// <summary>The version of this SDK. It is sent in the <c>PlayEarn-Client</c> header.</summary>
+        public static string SdkVersion => PlayEarnClient.Version;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        static void ResetStatics() { client = null; enabled = true; debug = false; }
+
+        /// <summary>Starts the SDK. Call it once, on the main thread, in Play Mode or a player.</summary>
+        /// <param name="apiKey">Your publishable key, such as <c>pe_pk_test_...</c>. Printable ASCII only.</param>
+        /// <param name="options">The settings. <see cref="PlayEarnOptions.ApiUrl"/> is required.</param>
+        /// <remarks>
+        /// Bad input does nothing, and you can then call <c>Init</c> again. After a successful call, later calls are ignored.
+        /// <c>Init</c> sends again the events an earlier run saved when the app was paused or quit, and creates a guest
+        /// player if none is stored on the device, in local legacy mode.
+        /// </remarks>
+        public static void Init(string apiKey, PlayEarnOptions options)
+        {
+            try
+            {
+                if (client != null) return;
+                debug = options != null && options.Debug;
+                if (!Application.isPlaying)
+                {
+                    Report("Init works only in Play Mode or a player");
+                    return;
+                }
+                var host = new GameObject("PlayEarn");
+                UnityEngine.Object.DontDestroyOnLoad(host);
+                var runner = host.AddComponent<PlayEarnRunner>();
+                client = runner.Core = PlayEarnClient.Create(apiKey, options, runner);
+                if (client == null)
+                {
+                    Report("Init needs a printable API key, options and an http or https ApiUrl");
+                    UnityEngine.Object.Destroy(host);
+                    return;
+                }
+                client.Enabled = enabled;
+                Observe(client.Start());
+            }
+            catch (Exception e) { Report(e.Message); }
+        }
+
+        /// <summary>The player ID, or null until a player session exists.</summary>
+        public static string PlayerId
+        {
+            get
+            {
+                try { return client?.PlayerId; }
+                catch (Exception e) { Report(e.Message); return null; }
+            }
+        }
+
+        /// <summary>The number of events held that the server has not answered yet, counting the batch being sent. 0 before <see cref="Init"/>.</summary>
+        public static int Queued
+        {
+            get
+            {
+                try { return client?.Queued ?? 0; }
+                catch (Exception e) { Report(e.Message); return 0; }
+            }
+        }
+
+        /// <summary>Counts of what the server did with this run's events. All zero before <see cref="Init"/>.</summary>
+        public static PlayEarnStats Stats
+        {
+            get
+            {
+                try { return client?.Stats ?? new PlayEarnStats(); }
+                catch (Exception e) { Report(e.Message); return new PlayEarnStats(); }
+            }
+        }
+
+        /// <summary>Queues one event. Safe to call from any thread.</summary>
+        /// <param name="eventName">1 to 100 characters. The server accepts letters, digits and <c>_ . : -</c>.</param>
+        /// <param name="properties">Optional flat key-value pairs. Values should be strings, numbers, booleans or null; anything else is sent as a string. At most 8192 bytes of JSON.</param>
+        /// <returns>The event id, a UUIDv7 that never changes, or null when the event was not queued.</returns>
+        public static string Track(string eventName, IDictionary<string, object> properties = null)
+        {
+            try { return client?.Track(eventName, properties); }
+            catch (Exception e) { Report(e.Message); return null; }
+        }
+
+        /// <summary>Turns sending on or off. The default is on. You can call it before <see cref="Init"/>.</summary>
+        /// <param name="enabled">False drops every queued event, including any saved by an earlier run, and ignores later <see cref="Track"/> calls.</param>
+        public static void SetEnabled(bool enabled)
+        {
+            try { PlayEarn.enabled = enabled; if (client != null) client.Enabled = enabled; }
+            catch (Exception e) { Report(e.Message); }
+        }
+
+        /// <summary>Sends the queued events now. Call it from the main thread. You can ignore the result.</summary>
+        /// <returns>Null when everything queued was sent, otherwise an error code such as <c>network_error</c> or <c>disabled</c>.</returns>
+        public static Task<string> Flush()
+        {
+            try
+            {
+                if (client == null) return Task.FromResult(NotStarted);
+                var flushing = client.Flush();
+                Observe(flushing);
+                return flushing;
+            }
+            catch (Exception e) { Report(e.Message); return Task.FromResult(InternalError); }
+        }
+
+        /// <summary>Reads the player's rewards. Makes one attempt and never retries.</summary>
+        public static Task<PlayEarnRewards> GetRewards() => Ask(c => c.Rewards(), code => new PlayEarnRewards { Error = code });
+
+        /// <summary>Gets a one-time link that opens the player portal signed in as this player.</summary>
+        public static Task<PlayEarnPortalLink> GetPortalLink() => Ask(c => c.PortalLink(), code => new PlayEarnPortalLink { Error = code });
+
+        /// <summary>Spends the player's points. Spending again with the same idempotency key never spends twice.</summary>
+        /// <param name="amount">Digits only, in base units, such as <c>"50"</c>.</param>
+        /// <param name="reason">Optional text stored with the spend, such as <c>shop.sword</c>.</param>
+        /// <param name="idempotencyKey">A key unique to this purchase, such as your order id. Must not be empty.</param>
+        public static Task<PlayEarnSpend> SpendPoints(string amount, string reason, string idempotencyKey) =>
+            Ask(c => c.SpendPoints(amount, reason, idempotencyKey), code => new PlayEarnSpend { Error = code });
+
+        /// <summary>Gets a portal link and opens it with <c>Application.OpenURL</c>. Call it from the main thread.</summary>
+        /// <remarks>On WebGL a popup blocker may stop it, because the link opens after a network round trip. Call <see cref="GetPortalLink"/> early and open the URL from your own click handler instead.</remarks>
+        public static void OpenPortal()
+        {
+            try { Open(GetPortalLink()); }
+            catch (Exception e) { Report(e.Message); }
+        }
+
+        internal static void Release(PlayEarnClient released) { if (ReferenceEquals(client, released)) client = null; }
+
+        /// <summary>Creates an approval request for the game to display where it chooses.</summary>
+        public static Task<PlayEarnSignIn> BeginSignIn() => Ask(c => c.BeginSignIn(), code => new PlayEarnSignIn { Error = code });
+
+        /// <summary>Checks for approval once. Null means the player received a game session.</summary>
+        public static Task<string> CompleteSignIn() => Ask(c => c.CompleteSignIn(), code => code);
+
+        /// <summary>Clears the current earning session and asks the server to revoke it.</summary>
+        public static Task<string> SignOut() => Ask(c => c.SignOut(), code => code);
+
+        /// <summary>Pairs this capture-mode instance with the creator's code.</summary>
+        public static Task<string> StartTestCapture(string code) => Ask(c => c.StartTestCapture(code), error => error);
+
+        /// <summary>Clears the capture credential and discards unsent capture events on this client.</summary>
+        public static void StopTestCapture() { try { client?.StopTestCapture(); } catch (Exception e) { Report(e.Message); } }
+
+        internal static void Report(string message) { if (debug) Debug.Log("[PlayEarn] " + message); }
+
+        static Task<T> Ask<T>(Func<PlayEarnClient, Task<T>> ask, Func<string, T> failed)
+        {
+            try { return client != null ? ask(client) : Task.FromResult(failed(NotStarted)); }
+            catch (Exception e) { Report(e.Message); return Task.FromResult(failed(InternalError)); }
+        }
+
+        static async void Open(Task<PlayEarnPortalLink> linking)
+        {
+            try
+            {
+                var link = await linking;
+                if (link.Error == null) Application.OpenURL(link.Url);
+                else Report("portal link failed: " + link.Error);
+            }
+            catch (Exception e) { Report(e.Message); }
+        }
+
+        static async void Observe(Task<string> outcome)
+        {
+            try { if (await outcome is string code) Report("failed: " + code); }
+            catch (Exception e) { Report(e.Message); }
+        }
+    }
+}

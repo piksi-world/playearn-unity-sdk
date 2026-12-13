@@ -1,0 +1,28 @@
+{
+  "name": "com.playearn.sdk",
+  "version": "0.3.0",
+  "displayName": "Play.Earn SDK",
+  "description": "Send the gameplay events you choose from your Unity game to Play.Earn, read the player's rewards and spend points. Engine-free core, no device identifiers, never throws into your game.",
+  "unity": "2021.3",
+  "keywords": [
+    "playearn",
+    "analytics",
+    "events",
+    "rewards",
+    "webgl"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "com.unity.modules.unitywebrequest": "1.0.0"
+  },
+  "author": {
+    "name": "Play.Earn"
+  },
+  "samples": [
+    {
+      "displayName": "Quick start",
+      "description": "A component that starts the SDK, tracks an event, flushes and shows the result on screen.",
+      "path": "Samples~/QuickStart"
+    }
+  ]
+}

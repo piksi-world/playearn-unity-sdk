@@ -1,0 +1,63 @@
+name: Bug report
+description: The SDK did something it should not, or did not do something the README says it does.
+labels: [bug]
+body:
+  - type: input
+    id: sdk
+    attributes:
+      label: SDK version
+      description: The value of PlayEarn.SdkVersion, or the version in Package Manager.
+      placeholder: 0.2.0
+    validations:
+      required: true
+  - type: input
+    id: unity
+    attributes:
+      label: Unity version
+      placeholder: 6000.6.5f1
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      multiple: true
+      options:
+        - Editor
+        - Windows
+        - macOS
+        - Linux
+        - Android
+        - iOS
+        - WebGL
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Scripting backend
+      options:
+        - Mono
+        - IL2CPP
+        - Not sure
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest code that shows the problem.
+      render: csharp
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Console output with Debug on
+      description: Set PlayEarnOptions.Debug to true and paste the lines that start with [PlayEarn]. The SDK never logs keys or tokens, but check before you paste.
+      render: text
