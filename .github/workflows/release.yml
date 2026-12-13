@@ -3,29 +3,53 @@ name: release
 on:
   push:
     tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to release
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   package:
+    if: github.event_name == 'push' || github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      tag: ${{ steps.ref.outputs.tag }}
     steps:
+      - id: ref
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9]+([.-][a-zA-Z0-9]+)*)?$ ]]; then
+            echo "::error::Choose a version tag such as v1.2.3 or v1.2.3-rc.1"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
+          ref: refs/tags/${{ steps.ref.outputs.tag }}
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: 10.0.x
       - id: version
+        env:
+          TAG: ${{ steps.ref.outputs.tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
+          git merge-base --is-ancestor HEAD "origin/$DEFAULT_BRANCH"
           version=$(python3 -c 'import json; print(json.load(open("package.json"))["version"])')
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then echo "::error::tag $GITHUB_REF_NAME does not match package.json version $version"; exit 1; fi
+          if [ "v$version" != "$TAG" ]; then echo "::error::tag $TAG does not match package.json version $version"; exit 1; fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - run: dotnet build Tests~/Core
       - run: dotnet test Tests~/Unit --results-directory .temp/unit
@@ -68,16 +92,16 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.package.outputs.tag }}
         working-directory: .temp/release
         run: |
           sha256sum -c SHA256SUMS
-          tag="$GITHUB_REF_NAME"
-          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft); then
             if [ "$draft" = "false" ]; then exit 0; fi
-            gh release upload "$tag" ./*.tgz SHA256SUMS --clobber
+            gh release upload "$TAG" ./*.tgz SHA256SUMS --clobber
           else
             release_flags=()
-            if [[ "$tag" == *-* ]]; then release_flags+=(--prerelease); fi
-            gh release create "$tag" ./*.tgz SHA256SUMS --draft --verify-tag --title "$tag" --notes-file notes.md "${release_flags[@]}"
+            if [[ "$TAG" == *-* ]]; then release_flags+=(--prerelease); fi
+            gh release create "$TAG" ./*.tgz SHA256SUMS --draft --verify-tag --title "$TAG" --notes-file notes.md "${release_flags[@]}"
           fi
-          gh release edit "$tag" --draft=false
+          gh release edit "$TAG" --draft=false

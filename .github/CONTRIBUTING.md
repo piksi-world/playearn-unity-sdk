@@ -70,6 +70,8 @@ Versions follow Semantic Versioning. Before 1.0.0, a minor version can break the
 
 To release, a maintainer moves the `[Unreleased]` notes under a new version heading with the date, sets that version in `package.json` and in `PlayEarnClient.Version` (a unit test checks they match), runs every test suite, and pushes the tag `v<version>`. The release workflow checks the tag and reruns the unit tests. It attaches the package and its SHA-256 checksum to a draft GitHub release, then publishes it. Use a tag such as `v0.4.0-rc.1` for a prerelease.
 
+To publish an existing tag, run the release workflow from the default branch and enter the tag.
+
 ## License
 
 By contributing, you agree that your contribution is licensed under the MIT license in `LICENSE.md`.
